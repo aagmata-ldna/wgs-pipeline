@@ -4,6 +4,8 @@
 #
 # Usage:
 #   bash run_stage.sh <stage> [--cores N] [--dry-run] [--dag]
+#                             [--s3-input s3://bucket/prefix/]
+#                             [--aws-profile NAME] [--aws-endpoint URL]
 #
 # Stages:
 #   qc              FastQC on raw reads
@@ -16,11 +18,20 @@
 #   filter          Hard-filter SNPs/INDELs + bcftools norm
 #   all             Full pipeline end-to-end
 #
+# S3 input:
+#   --s3-input s3://bucket/prefix/
+#       Download FASTQ files from S3 into data/ before running the pipeline.
+#       Files matching sample names in config.yaml are downloaded individually;
+#       otherwise all *.fastq.gz under the prefix are synced.
+#   --aws-profile NAME   AWS CLI named profile (optional)
+#   --aws-endpoint URL   Custom S3-compatible endpoint (optional)
+#
 # Examples:
 #   bash run_stage.sh qc --cores 8
 #   bash run_stage.sh align --cores 16
 #   bash run_stage.sh all --dry-run
 #   bash run_stage.sh call_variants --dag
+#   bash run_stage.sh all --s3-input s3://my-bucket/wgs/reads/ --cores 32
 # =============================================================================
 set -euo pipefail
 
@@ -30,14 +41,20 @@ shift || true
 CORES=32
 DRY_RUN=false
 DAG=false
+S3_INPUT=""
+AWS_PROFILE=""
+AWS_ENDPOINT=""
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --cores)       CORES="$2"; shift 2 ;;
-    --dry-run|-n)  DRY_RUN=true; shift ;;
-    --dag)         DAG=true; shift ;;
-    *)             EXTRA_ARGS+=("$1"); shift ;;
+    --cores)        CORES="$2"; shift 2 ;;
+    --dry-run|-n)   DRY_RUN=true; shift ;;
+    --dag)          DAG=true; shift ;;
+    --s3-input)     S3_INPUT="$2"; shift 2 ;;
+    --aws-profile)  AWS_PROFILE="$2"; shift 2 ;;
+    --aws-endpoint) AWS_ENDPOINT="$2"; shift 2 ;;
+    *)              EXTRA_ARGS+=("$1"); shift ;;
   esac
 done
 
@@ -64,6 +81,26 @@ case "$STAGE" in
     ;;
 esac
 
+# ---------------------------------------------------------------------------
+# S3 input: download FASTQs before running Snakemake
+# ---------------------------------------------------------------------------
+if [[ -n "$S3_INPUT" ]]; then
+  FETCH_SCRIPT="$(dirname "$0")/scripts/fetch_s3_inputs.sh"
+  if [[ ! -f "$FETCH_SCRIPT" ]]; then
+    echo "ERROR: fetch script not found at $FETCH_SCRIPT"
+    exit 1
+  fi
+
+  FETCH_ARGS=("$S3_INPUT")
+  "$DRY_RUN" && FETCH_ARGS+=(--dry-run)
+  [[ -n "$AWS_PROFILE"  ]] && FETCH_ARGS+=(--profile  "$AWS_PROFILE")
+  [[ -n "$AWS_ENDPOINT" ]] && FETCH_ARGS+=(--endpoint "$AWS_ENDPOINT")
+
+  echo "==> Fetching FASTQ inputs from S3: $S3_INPUT"
+  bash "$FETCH_SCRIPT" "${FETCH_ARGS[@]}"
+  echo ""
+fi
+
 # Build snakemake command
 CMD=(snakemake --sdm conda --cores "$CORES")
 [[ -n "$TARGET" ]] && CMD+=("$TARGET")
@@ -74,7 +111,7 @@ if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
   CMD+=("${EXTRA_ARGS[@]}")
 fi
 
-echo "==> Stage: $STAGE  |  Target: ${TARGET:-all}  |  Cores: $CORES"
+echo "==> Stage: $STAGE  |  Target: ${TARGET:-all}  |  Cores: $CORES${S3_INPUT:+  |  S3: $S3_INPUT}"
 echo "==> Command: ${CMD[*]}"
 echo ""
 
