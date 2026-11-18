@@ -1,0 +1,10 @@
+name: wgs-gatk
+channels:
+  - bioconda
+  - conda-forge
+  - defaults
+dependencies:
+  - gatk4
+  - samtools
+  - bcftools
+  - openjdk

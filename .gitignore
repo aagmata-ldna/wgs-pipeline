@@ -1,0 +1,6 @@
+data/*
+resources/*
+results/*
+logs/*
+.snakemake/
+*.log
